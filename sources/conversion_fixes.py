@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from core.metrics import creative_key
+from core.metrics import creative_key, utm_of_key
 
 HERE = Path(__file__).resolve().parents[1]
 FIXES_PATH = HERE / "conversion_fixes.json"
@@ -51,13 +51,14 @@ def load(path: Path | None = None) -> dict[str, dict[str, int]]:
 def utm_of(creative: str) -> str | None:
     """'채무조정_ad3' → 'kakaopay_ad1-3' (세트번호 없는 이름은 세트1)
 
-    '2캠페인_채무조정_ad7' 처럼 계열이 다른 소재는 '2nd_kakaopay_ad7' 형태다.
+    계열이 다른 소재도 제 형태로 만든다. 만들어 넣은 값은 집계가 content_key 로
+    되읽으므로, 키가 같게 나오는 형태여야 한다 (core.metrics 가 그 책임을 진다).
+
+        2캠페인_채무조정_ad7  ->  2nd_kakaopay_ad1-7
+        탑보드_ad11          ->  kakaopay_topboard_ad1-11
     """
     k = creative_key(creative)
-    if not k:
-        return None
-    계열, 세트, 번호 = k
-    return f"{계열}_kakaopay_ad{번호}" if 계열 else f"kakaopay_ad{세트}-{번호}"
+    return utm_of_key(k) if k else None
 
 
 def apply(db: pd.DataFrame, fixes: dict[str, dict[str, int]] | None = None,

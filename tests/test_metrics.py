@@ -9,7 +9,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.metrics import (build_creative_table, content_key, creative_key,  # noqa: E402
-                          key_column, parse_pairs, summarize, unmatched_db)
+                          key_column, parse_pairs, sheet_name_of_key, summarize,
+                          unmatched_db, utm_of_key)
 from sources.db_sheet import status_bucket, status_flags  # noqa: E402
 
 D = dt.date(2026, 9, 9)
@@ -384,3 +385,83 @@ def test_전환이_있어도_dtype_에_상관없이_붙는다(dtype):
     g = build_creative_table(ad, db)
     assert int(g["전환수"].sum()) == 1
     assert len(unmatched_db(g, db)) == 1      # '알수없는값' 하나만 미매칭
+
+
+# ---------------------------------------------------------------- 계열 (캠페인 묶음)
+@pytest.mark.parametrize("소재명, utm", [
+    ("채무조정_ad6", "kakaopay_ad1-6"),
+    ("채무조정3_ad14", "kakaopay_ad3-14"),
+    ("2캠페인_채무조정_ad7", "2nd_kakaopay_ad7"),          # 세트번호 없는 형태
+    ("2캠페인_채무조정2_ad3", "2nd_kakaopay_ad2-3"),        # 계열 + 세트번호
+    ("탑보드_ad11", "kakaopay_topboard_ad1-11"),         # 계열이 kakaopay 뒤
+    ("탑보드_ad12", "kakaopay_topboard_ad1-12"),
+])
+def test_계열별_소재명과_utm_이_같은_키(소재명, utm):
+    assert creative_key(소재명) == content_key(utm)
+
+
+@pytest.mark.parametrize("a, b", [
+    # 번호가 같아도 캠페인이 다르면 다른 소재다
+    ("탑보드_ad11", "채무조정_ad11"),
+    ("탑보드_ad12", "채무조정_ad12"),
+    ("2캠페인_채무조정_ad7", "채무조정_ad7"),
+    ("2캠페인_채무조정2_ad3", "채무조정2_ad3"),
+])
+def test_계열이_다르면_키도_다르다(a, b):
+    assert creative_key(a) != creative_key(b)
+
+
+@pytest.mark.parametrize("a, b", [
+    ("kakaopay_topboard_ad1-11", "kakaopay_ad1-11"),
+    ("2nd_kakaopay_ad2-3", "kakaopay_ad2-3"),
+    ("2nd_kakaopay_ad7", "kakaopay_ad1-7"),
+])
+def test_계열이_다른_utm_은_섞이지_않는다(a, b):
+    """앵커 없이 search 로 읽던 때는 '2nd_kakaopay_ad2-3' 의 가운데만 집어
+    계열 '' 로 읽었다. 그러면 2캠페인 전환이 원래 캠페인 소재에 붙는다."""
+    assert content_key(a) != content_key(b)
+
+
+@pytest.mark.parametrize("utm", [
+    "kakaopay_ad1-6", "kakaopay_ad3-14", "2nd_kakaopay_ad7",
+    "2nd_kakaopay_ad2-3", "kakaopay_topboard_ad1-11",
+])
+def test_키를_utm_으로_되돌려도_같은_키(utm):
+    """conversion_fixes 가 만들어 넣는 값이 집계에서 되읽혀야 한다."""
+    k = content_key(utm)
+    assert content_key(utm_of_key(k)) == k
+
+
+@pytest.mark.parametrize("utm", ["naver_ad1-6", "kakaopay_adset", "kakaopay", "", "탑보드_ad11"])
+def test_규칙에_안_맞는_값은_키가_없다(utm):
+    """시트 소재명('탑보드_ad11')은 kakaopay 가 없어 utm 규칙에 걸리지 않는다."""
+    assert content_key(utm) is None
+
+
+def test_키에서_시트_소재명을_만든다():
+    assert sheet_name_of_key(('', 1, 6)) == '채무조정_ad6'
+    assert sheet_name_of_key(('', 3, 14)) == '채무조정3_ad14'
+    assert sheet_name_of_key(('2nd', 1, 5)) == '2캠페인_채무조정_ad5'
+    assert sheet_name_of_key(('2nd', 2, 3)) == '2캠페인_채무조정2_ad3'
+    assert sheet_name_of_key(('topboard', 1, 11)) == '탑보드_ad11'
+    assert sheet_name_of_key(('모르는계열', 1, 1)) is None
+
+
+def test_탑보드_전환이_채무조정으로_가지_않는다():
+    """실제 사고: 'kakaopay_topboard_ad1-11/12' 가 미매칭이고, 같은 번호의
+    '탑보드_adN' 과 '채무조정_adN' 이 한 키로 뭉쳐 지출 큰 쪽이 전환을 가져갔다."""
+    ad = pd.DataFrame({
+        "날짜": [dt.date(2026, 11, 19)] * 2,
+        "광고그룹": ["탑보드 신규 세트", "메인 캠페인"],
+        "소재": ["탑보드_ad11", "채무조정_ad11"],
+        "소진비용": [54382.0, 0.0], "노출수": [500.0, 0.0], "클릭수": [5.0, 0.0],
+        "상태": ["운영중"] * 2, "ON/OFF": ["ON"] * 2})
+    db = pd.DataFrame({
+        "날짜": [dt.date(2026, 11, 19)] * 2,
+        "utm_content": ["kakaopay_topboard_ad1-11", "kakaopay_ad1-11"],
+        "진행불가": [0, 0], "접수": [1, 0], "미팅": [0, 0], "승인": [0, 0]})
+    g = build_creative_table(ad, db)
+    둘 = dict(zip(g["소재"], g["전환수"]))
+    assert 둘["탑보드_ad11"] == 1        # topboard utm 만
+    assert 둘["채무조정_ad11"] == 1      # 일반 utm 만
+    assert unmatched_db(g, db).empty

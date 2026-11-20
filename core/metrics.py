@@ -9,25 +9,43 @@ BUCKETS = ["진행불가", "접수", "미팅", "승인"]
 
 # 채무조정3_ad2 → 접두어 '채무조정', 세트 3, 소재 2 / 세트번호 없으면 세트1
 RX_CREATIVE = re.compile(r"^(.*?)(\d*)_ad(\d+)$")
-# kakaopay_ad3-2 → 세트 3, 소재 2
-RX_CONTENT = re.compile(r"kakaopay_ad(\d+)-(\d+)", re.I)
-# 2nd_kakaopay_ad7 → '2nd' 계열, 세트 1, 소재 7 (하이픈 없이 번호만 붙는다)
-RX_CONTENT_FAMILY = re.compile(r"(?:^|_)([a-z0-9]+)_kakaopay_ad(\d+)$", re.I)
 
-# 소재명 앞머리 → utm 계열. 같은 번호라도 캠페인이 다르면 다른 소재다.
+# 전환 utm_content 한 덩어리로 읽는다. 계열은 kakaopay 앞이나 뒤에 붙고,
+# 세트번호는 하이픈이 있을 때만 앞 숫자다.
 #
-#   채무조정_ad7          <->  kakaopay_ad1-7
-#   2캠페인_채무조정_ad7   <->  2nd_kakaopay_ad7
+#   kakaopay_ad1-6            ->  계열 ''         세트 1  소재 6
+#   kakaopay_ad3-14           ->  계열 ''         세트 3  소재 14
+#   2nd_kakaopay_ad7          ->  계열 '2nd'      세트 1  소재 7
+#   2nd_kakaopay_ad2-3        ->  계열 '2nd'      세트 2  소재 3
+#   kakaopay_topboard_ad1-11  ->  계열 'topboard' 세트 1  소재 11
 #
-# 이게 없으면 둘 다 (1, 7) 로 뭉친다. 2026-10 기준 실제로 '채무조정_adN' 과
-# '2캠페인_채무조정_adN' 이 나란히 있어서, 전환은 지출이 큰 쪽으로만 몰리고
-# 2nd_... 로 들어온 전환은 규칙에 안 맞아 통째로 미매칭이었다(14일간 17건).
-PREFIX_FAMILY = (('2캠페인', '2nd'),)
+# **반드시 앵커(^...$)로 읽는다.** 전에는 'kakaopay_ad(\d+)-(\d+)' 를 search 로 찾아서
+# '2nd_kakaopay_ad2-3' 의 가운데만 집어 계열 '' 로 읽었다. 그러면 2캠페인 전환이
+# 원래 캠페인 소재에 붙는다. 전체 1,881건으로 대조해 앵커 때문에 깨지는 값이 없음을 확인했다.
+RX_CONTENT = re.compile(
+    r"^(?:(?P<pre>[a-z0-9]+)_)?kakaopay(?:_(?P<sub>[a-z0-9]+))?"
+    r"_ad(?P<a>\d+)(?:-(?P<b>\d+))?$", re.I)
+
+# 소재명 앞머리 → (utm 계열, utm 에서 계열이 놓이는 자리). 같은 번호라도 캠페인이
+# 다르면 다른 소재다. 이게 없으면 전부 한 키로 뭉쳐 전환이 지출 큰 쪽으로만 몰린다.
+#
+#   채무조정_ad7          <->  kakaopay_ad1-7             (계열 없음)
+#   2캠페인_채무조정_ad7   <->  2nd_kakaopay_ad7           계열이 kakaopay '앞'
+#   탑보드_ad11           <->  kakaopay_topboard_ad1-11   계열이 kakaopay '뒤'
+#
+# 실제로 '채무조정_adN' · '2캠페인_채무조정_adN' · '탑보드_adN' 이 나란히 돌고 있다.
+FAMILIES = (
+    ('2캠페인', '2nd', 'pre'),
+    ('탑보드', 'topboard', 'sub'),
+)
+FAMILY_SLOT = {계열: 자리 for _, 계열, 자리 in FAMILIES}
+# 계열 → 시트 소재명 앞머리 (세트번호는 1이면 붙이지 않는다)
+FAMILY_STEM = {'': '채무조정', '2nd': '2캠페인_채무조정', 'topboard': '탑보드'}
 
 
 def _family_of_name(prefix: str) -> str:
     p = prefix.strip()
-    for 앞머리, 계열 in PREFIX_FAMILY:
+    for 앞머리, 계열, _ in FAMILIES:
         if p.startswith(앞머리):
             return 계열
     return ''
@@ -42,15 +60,34 @@ def creative_key(name) -> tuple[str, int, int] | None:
 
 
 def content_key(utm_content) -> tuple[str, int, int] | None:
-    """전환 utm_content → (계열, 세트번호, 소재번호)."""
-    s = str(utm_content or "").strip()
-    m = RX_CONTENT.search(s)
-    if m:
-        return '', int(m[1]), int(m[2])
-    m = RX_CONTENT_FAMILY.search(s)
-    if m and m[1].lower() != 'kakaopay':
-        return m[1].lower(), 1, int(m[2])
-    return None
+    """전환 utm_content → (계열, 세트번호, 소재번호). 규칙에 안 맞으면 None."""
+    m = RX_CONTENT.match(str(utm_content or "").strip())
+    if not m:
+        return None
+    계열 = "_".join(x.lower() for x in (m["pre"], m["sub"]) if x)
+    if m["b"]:
+        return 계열, int(m["a"]), int(m["b"])
+    return 계열, 1, int(m["a"])
+
+
+def utm_of_key(key: tuple[str, int, int]) -> str:
+    """(계열, 세트, 번호) → 전환 utm_content 형태. content_key 로 되읽으면 같은 키다."""
+    계열, 세트, 번호 = key
+    꼬리 = f"ad{세트}-{번호}"
+    if FAMILY_SLOT.get(계열) == "pre":
+        return f"{계열}_kakaopay_{꼬리}"
+    if 계열:
+        return f"kakaopay_{계열}_{꼬리}"
+    return f"kakaopay_{꼬리}"
+
+
+def sheet_name_of_key(key: tuple[str, int, int]) -> str | None:
+    """(계열, 세트, 번호) → 광고 시트 소재명. 아는 계열만 돌려준다."""
+    계열, 세트, 번호 = key
+    앞머리 = FAMILY_STEM.get(계열)
+    if 앞머리 is None:
+        return None
+    return f"{앞머리}{'' if 세트 == 1 else 세트}_ad{번호}"
 
 
 def key_column(series: pd.Series, fn) -> pd.Series:
