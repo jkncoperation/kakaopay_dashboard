@@ -182,13 +182,38 @@ def test_db_override_wins_over_sheet():
     assert g.loc[0, "전환단가"] == 10000
 
 
-def test_test_set_is_excluded():
+빈DB = ["날짜", "utm_source", "utm_campaign", "utm_content", "접수", "승인", "구분"]
+
+
+def test_기본은_어떤_세트도_숨기지_않는다():
+    """운영 세트 이름에 '테스트' 가 들어가면서 자동 제외가 실제 데이터를 숨겼다.
+
+    2026-12-08: '논타겟 테스트 필요 세트' 가 통째로 빠져 전환 64건과 지출 171만원이
+    기본 화면에서 사라지고, 그 전환은 '미매칭' 으로 보였다.
+    """
+    ad = pd.DataFrame([ad_row("채무조정_ad6", "채무조정 세트 / 07~24 / 납입금 절감", 1000),
+                       ad_row("채무조정12_ad1", "논타겟 테스트 필요 세트 / 15:00 - 23:00", 9999)])
+    g = build_creative_table(ad, pd.DataFrame(columns=빈DB))
+    assert "채무조정12_ad1" in set(g["소재"])
+    assert summarize(g)["지출"] == 10999
+
+
+def test_요청하면_그_조각이_든_세트를_뺀다():
     ad = pd.DataFrame([ad_row("채무조정_ad6", "채무조정 세트 / 07~24 / 납입금 절감", 1000),
                        ad_row("카카오페이_ad1", "테스트 세트", 9999)])
-    g = build_creative_table(ad, pd.DataFrame(columns=["날짜", "utm_source", "utm_campaign",
-                                                      "utm_content", "접수", "승인", "구분"]))
+    g = build_creative_table(ad, pd.DataFrame(columns=빈DB), exclude_groups=("테스트",))
     assert "카카오페이_ad1" not in set(g["소재"])
     assert summarize(g)["지출"] == 1000
+
+
+def test_세트12_전환이_붙는다():
+    """utm_campaign=kakaopay_adset12 · utm_content=kakaopay_ad12-1 <-> 채무조정12_ad1"""
+    ad = pd.DataFrame([ad_row("채무조정12_ad1", "논타겟 테스트 필요 세트 / 15:00 - 23:00", 90410),
+                       ad_row("채무조정12_ad2", "논타겟 테스트 필요 세트 / 15:00 - 23:00", 1573610)])
+    db = pd.DataFrame([db_row("kakaopay_ad12-1", "접수완료"), db_row("kakaopay_ad12-2")])
+    g = build_creative_table(ad, db)
+    assert dict(zip(g["소재"], g["전환수"])) == {"채무조정12_ad1": 1, "채무조정12_ad2": 1}
+    assert unmatched_db(g, db).empty
 
 
 def test_unmatched_db_listed():

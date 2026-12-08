@@ -536,10 +536,13 @@ def kakaopay_view(dates: list[str]) -> None:
         st.caption("전환수 직접 지정 — 한 줄에 `소재명 건수` (시트 집계보다 우선)")
         override = parse_pairs(st.text_area("전환수지정", height=80, label_visibility="collapsed",
                                             placeholder="채무조정_ad6 12"))
-        with_test = st.checkbox("테스트 세트 포함", value=False,
-                                help="'테스트' 가 들어간 광고그룹은 기본적으로 집계에서 뺍니다.")
+        # 기본은 아무것도 숨기지 않는다. '테스트' 자동 제외를 기본으로 두던 때,
+        # 이름에 그 말이 든 운영 세트(논타겟 테스트 필요 세트 등)가 통째로 빠져
+        # 전환 64건과 지출 171만원이 화면에서 사라졌다.
+        숨김 = st.checkbox("이름에 '테스트' 가 든 세트 빼기", value=False,
+                         help="운영 세트 이름에도 '테스트' 가 들어갈 수 있어 기본은 전부 보여 줍니다.")
         groups = sorted(ad["광고그룹"].dropna().unique().tolist())
-        if not with_test:
+        if 숨김:
             groups = [x for x in groups if "테스트" not in x]
         picked = st.multiselect("광고 세트", groups, default=groups)
         st.divider()
@@ -547,7 +550,7 @@ def kakaopay_view(dates: list[str]) -> None:
 
     ad = ad[ad["광고그룹"].isin(picked)]
     g = build_creative_table(ad, db, db_override=override,
-                             exclude_groups=() if with_test else ("테스트",))
+                             exclude_groups=("테스트",) if 숨김 else ())
     if g.empty:
         st.warning("선택한 조건에 해당하는 소재가 없습니다.")
         st.stop()
@@ -580,7 +583,7 @@ def kakaopay_view(dates: list[str]) -> None:
             st.info("기간 모드에서 이틀 이상 선택하면 일별 추이가 나옵니다.")
         else:
             st.dataframe(daily_table(ad, db, override,
-                                     () if with_test else ("테스트",)),
+                                     ("테스트",) if 숨김 else ()),
                          width="stretch", hide_index=True, column_config=TABLE_CONFIG)
             st.caption("맨 아래 **합계** 는 기간 전체를 합친 값입니다. "
                        "사이드바의 전환수 직접 지정은 날짜마다 그대로 적용됩니다.")

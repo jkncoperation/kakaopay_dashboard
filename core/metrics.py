@@ -121,11 +121,22 @@ def parse_pairs(text: str) -> dict[str, float]:
 
 def build_creative_table(ad: pd.DataFrame, db: pd.DataFrame,
                          db_override: dict[str, float] | None = None,
-                         exclude_groups=("테스트",)) -> pd.DataFrame:
+                         exclude_groups=()) -> pd.DataFrame:
     """소재별 집계표.
 
     ad: parsers 표준 스키마 (날짜/소재/광고그룹/소진비용/…)
     db: sources.db_sheet 표준 스키마 (날짜/utm_content/진행불가·접수·미팅·승인 플래그)
+    exclude_groups: 이름에 이 조각이 든 광고그룹을 뺀다. **기본은 아무것도 빼지 않는다.**
+
+        전에는 ('테스트',) 가 기본이었다. 내부 테스트 세트를 가리려던 것인데, 운영 세트
+        이름에 그 말이 들어가면서 실제 데이터를 숨기게 됐다. 2026-12-08 기준 '테스트' 가
+        든 광고그룹은 둘 다 운영 중이었다.
+
+            논타겟 테스트 필요 세트 / 15:00 - 23:00        171만원 · 소재 19종 · 당일 집행
+            서브 캠페인2 / 테스트 소재 / 야간 17:00~23:00   26만원
+
+        그 탓에 전환 64건(kakaopay_ad12-2 62건·ad12-1 2건)과 지출 171만원이 기본 화면에서
+        통째로 빠지고, 그 전환은 '미매칭' 으로 보였다. 숨기는 쪽을 기본으로 두면 안 된다.
     """
     db_override = db_override or {}
 

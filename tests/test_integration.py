@@ -69,8 +69,8 @@ def test_full_pipeline(data):
     ad, db = data
     assert len(ad) == 39 and len(db) == 21
 
-    g = build_creative_table(ad, db)
-    assert not any("테스트" in x for x in g["광고그룹"])   # 테스트 세트 제외
+    g = build_creative_table(ad, db, exclude_groups=("테스트",))
+    assert not any("테스트" in x for x in g["광고그룹"])   # 요청했을 때만 빠진다
     assert (g["전환수"] == 0).any()                            # 미전환 소재도 남는다
 
     s = summarize(g)
